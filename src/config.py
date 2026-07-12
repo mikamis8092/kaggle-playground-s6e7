@@ -9,6 +9,8 @@ SUBMISSION_DIR = PROJECT_ROOT / "submission"
 
 TRAIN_CSV = DATA_DIR / "train.csv"
 TEST_CSV = DATA_DIR / "test.csv"
+# 競技データの元になった実データ(欠損なし・同一スキーマ + student_id/timestamp)
+ORIGINAL_CSV = DATA_DIR / "original" / "student_health_dataset_50k.csv"
 
 TARGET = "health_condition"
 # ラベルを固定順で数値化する(fold間・実験間で順序がぶれないように)

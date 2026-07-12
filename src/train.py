@@ -16,6 +16,7 @@ from sklearn.model_selection import StratifiedKFold
 from config import (
     CLASSES,
     N_FOLDS,
+    ORIGINAL_CSV,
     OUTPUT_DIR,
     SEED,
     SUBMISSION_DIR,
@@ -23,7 +24,7 @@ from config import (
     TEST_CSV,
     TRAIN_CSV,
 )
-from features import add_rule_features, preprocess
+from features import add_rule_features, add_rule_label, preprocess
 
 BASE_PARAMS = {
     "objective": "multiclass",
@@ -41,28 +42,37 @@ BASE_PARAMS = {
 }
 
 # 実験定義: ベースパラメータへの差分と特徴量フラグだけを書く
+DEFAULT_FLAGS = {"rule_features": False, "rule_label": False, "use_original": False}
 EXPERIMENTS = {
-    "exp001_lgbm_baseline": {"params": {}, "rule_features": False},
-    "exp002_more_trees": {
-        "params": {"n_estimators": 8000},
-        "rule_features": False,
-    },
+    "exp001_lgbm_baseline": {"params": {}},
+    "exp002_more_trees": {"params": {"n_estimators": 8000}},
     "exp003_rule_features": {
         "params": {"n_estimators": 8000},
         "rule_features": True,
     },
+    "exp005_orig_data": {
+        "params": {"n_estimators": 8000},
+        "use_original": True,
+    },
+    "exp006_rule_label": {
+        "params": {"n_estimators": 8000},
+        "use_original": True,
+        "rule_label": True,
+    },
 }
 
 
-def build_features(df: pd.DataFrame, rule_features: bool) -> pd.DataFrame:
+def build_features(df: pd.DataFrame, exp: dict) -> pd.DataFrame:
     df = preprocess(df)
-    if rule_features:
+    if exp["rule_features"]:
         df = add_rule_features(df)
+    if exp["rule_label"]:
+        df = add_rule_label(df)
     return df
 
 
 def run_experiment(exp_name: str) -> None:
-    exp = EXPERIMENTS[exp_name]
+    exp = {**DEFAULT_FLAGS, **EXPERIMENTS[exp_name]}
     params = {**BASE_PARAMS, **exp["params"]}
 
     train = pd.read_csv(TRAIN_CSV)
@@ -72,19 +82,34 @@ def run_experiment(exp_name: str) -> None:
     y = train[TARGET].map(label_to_index).to_numpy()
 
     feature_cols = [c for c in train.columns if c not in ("id", TARGET)]
-    X = build_features(train[feature_cols], exp["rule_features"])
-    X_test = build_features(test[feature_cols], exp["rule_features"])
-    print(f"{exp_name}: {X.shape[1]} features, params diff: {exp['params']}")
+    X = build_features(train[feature_cols], exp)
+    X_test = build_features(test[feature_cols], exp)
+
+    # 元データは各 fold の学習側にのみ連結する(検証は競技データのみで行い、
+    # CV スコアの実験間比較を保つ)
+    X_orig, y_orig = None, None
+    if exp["use_original"]:
+        original = pd.read_csv(ORIGINAL_CSV)
+        X_orig = build_features(original[feature_cols], exp)
+        y_orig = original[TARGET].map(label_to_index).to_numpy()
+
+    print(f"{exp_name}: {X.shape[1]} features, params diff: {exp['params']}, "
+          f"original={'+' + str(len(X_orig)) if X_orig is not None else 'no'}")
 
     oof_proba = np.zeros((len(train), len(CLASSES)))
     test_proba = np.zeros((len(test), len(CLASSES)))
 
     skf = StratifiedKFold(n_splits=N_FOLDS, shuffle=True, random_state=SEED)
     for fold, (train_idx, valid_idx) in enumerate(skf.split(X, y)):
+        X_tr, y_tr = X.iloc[train_idx], y[train_idx]
+        if X_orig is not None:
+            X_tr = pd.concat([X_tr, X_orig], ignore_index=True)
+            y_tr = np.concatenate([y_tr, y_orig])
+
         model = LGBMClassifier(**params)
         model.fit(
-            X.iloc[train_idx],
-            y[train_idx],
+            X_tr,
+            y_tr,
             eval_set=[(X.iloc[valid_idx], y[valid_idx])],
             callbacks=[early_stopping(200, verbose=False), log_evaluation(0)],
         )

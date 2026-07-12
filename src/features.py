@@ -1,5 +1,6 @@
 """特徴量エンジニアリング。train/test に同じ変換を適用する。"""
 
+import numpy as np
 import pandas as pd
 
 from config import NOMINAL_FEATURES, ORDINAL_FEATURES
@@ -57,4 +58,35 @@ def add_rule_features(df: pd.DataFrame) -> pd.DataFrame:
         + (df["smoking_alcohol"] == 2).astype("int8")     # yes
     )
 
+    return df
+
+
+def add_rule_label(df: pd.DataFrame) -> pd.DataFrame:
+    """元データの生成ルール(深さ4の決定木で accuracy 100%)をそのまま適用した
+    予測ラベルを特徴量にする。
+
+    ルール(Discussion #717222 で特定されたもの):
+        sleep < 6 かつ stress = high                → unhealthy
+        sleep >= 7 かつ stress = low かつ active    → fit
+        それ以外                                    → at-risk
+
+    競技データはこのルールに合成ノイズを加えたものなので、ルール出力は
+    ほぼ正解に近い強力な特徴量になる。判定に必要な値が欠損している行は
+    NaN のままにして LightGBM に委ねる。preprocess() 適用後を前提とする。
+    """
+    df = df.copy()
+
+    sleep = df["sleep_duration"]
+    stress = df["stress_level"]              # low=0, medium=1, high=2
+    active = df["physical_activity_level"]   # sedentary=0, moderate=1, active=2
+
+    rule = pd.Series(np.nan, index=df.index)
+    known = sleep.notna() & stress.notna()
+    rule[known] = 0  # at-risk
+    rule[known & (sleep < 6) & (stress == 2)] = 1  # unhealthy
+
+    fit_known = known & active.notna()
+    rule[fit_known & (sleep >= 7) & (stress == 0) & (active == 2)] = 2  # fit
+
+    df["rule_label"] = rule
     return df
